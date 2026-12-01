@@ -1,0 +1,90 @@
+name: Build Yoga Guru APK
+
+on:
+  push:
+    branches: [codex/android-apk-download]
+    paths: [.github/workflows/android-apk.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yoga-guru-apk-release
+  cancel-in-progress: false
+
+jobs:
+  android-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SOURCE_COMMIT: 6df3a4ac6793b269d99afd1b9f51e38b410cbde7
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      DART_SUPPRESS_ANALYTICS: 'true'
+    steps:
+      - name: Check out application source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+
+      - name: Select Java 17
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Flutter 3.47.7
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+
+      - name: Install locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analyze application
+        run: flutter analyze --no-pub
+
+      - name: Run application tests
+        run: flutter test --no-pub --reporter expanded
+
+      - name: Build release APK
+        run: flutter build apk --release --no-pub
+
+      - name: Verify APK
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          "$build_tools/apksigner" verify --verbose --print-certs "$apk"
+          "$build_tools/aapt" dump badging "$apk" | tee apk-metadata.txt
+          "$build_tools/zipalign" -c -P 16 4 "$apk"
+          cp "$apk" yoga-guru.apk
+          sha256sum yoga-guru.apk | tee yoga-guru.apk.sha256
+
+      - name: Publish APK download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.txt <<EOF
+          Installable Yoga Guru Android APK, version 1.0.0 (build 1).
+
+          Download **yoga-guru.apk** below to install it directly on an Android phone.
+
+          Built from source commit $SOURCE_COMMIT using Flutter 3.47.7. This release-mode APK uses the repository's configured debug signing certificate for direct installation/testing.
+
+          Validation: Flutter analysis, the existing test suite, APK signature verification, and APK alignment checks passed. Camera behavior has not been tested on a physical device for this build.
+
+          SHA-256: $(cut -d ' ' -f 1 yoga-guru.apk.sha256)
+
+          Build details: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EOF
+          gh release create v1.0.0 yoga-guru.apk yoga-guru.apk.sha256 \
+            --target "$SOURCE_COMMIT" \
+            --title "Yoga Guru 1.0.0 — Android APK" \
+            --notes-file release-notes.txt \
+            --draft
+          gh release edit v1.0.0 --draft=false
